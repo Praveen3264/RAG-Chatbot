@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemma chat</title>
+<style>
+:root{color-scheme:light dark;--bg:#fbfcfc;--ink:#17201f;--mute:#66736f;--line:#dde3e1;--you:#eef2f1;--accent:#146c5c}
+@media (prefers-color-scheme:dark){:root{--bg:#151a1a;--ink:#e3e9e7;--mute:#8e9b97;--line:#2c3534;--you:#212928;--accent:#6fc2ae}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+header,form{width:100%;max-width:44rem;margin:0 auto;padding:.8rem 1rem;display:flex;gap:.6rem;align-items:center}
+select,button,textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px}
+select,button{padding:.3rem .7rem;font-size:.875rem;cursor:pointer}
+select{margin-right:auto;border:0;padding-left:0;background:var(--bg)}
+main{flex:1;overflow-y:auto}
+#log{max-width:44rem;margin:0 auto;padding:1rem}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:1.4rem}
+.user{width:fit-content;max-width:85%;margin-left:auto;padding:.5rem .9rem;background:var(--you);border-radius:14px 14px 3px 14px}
+pre{white-space:pre;overflow-x:auto;padding:.8rem;border:1px solid var(--line);border-radius:8px;font-size:.85rem}
+#log:empty::after{content:"Ask Gemma something. It runs on your machine.";display:block;margin-top:30vh;text-align:center;color:var(--mute)}
+form{align-items:flex-end}
+textarea{flex:1;resize:none;max-height:10rem;padding:.6rem .8rem;field-sizing:content}
+#send{padding:.65rem 1rem;background:var(--accent);border-color:var(--accent);color:var(--bg)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<header><select id="model" aria-label="Model"></select><button id="clear" type="button">New chat</button></header>
+<main><div id="log" aria-live="polite"></div></main>
+<form id="form">
+  <textarea id="input" rows="1" placeholder="Message" aria-label="Message" autofocus></textarea>
+  <button id="send">Send</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const main = document.querySelector("main");
+let history = [], ctrl = null;
+
+// Text nodes only, so model output can never inject HTML.
+function render(el, text) {
+  el.replaceChildren(...text.split("```").map((part, i) => {
+    if (i % 2 === 0) return document.createTextNode(part);
+    const pre = document.createElement("pre");
+    pre.textContent = part.replace(/^[\w+-]*\n/, "");
+    return pre;
+  }));
+}
+
+function add(role, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  render(el, text);
+  $("log").append(el);
+  main.scrollTop = main.scrollHeight;
+  return el;
+}
+
+async function loadModels() {
+  try {
+    const res = await fetch("/api/tags");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    const names = data.models.map(m => m.name).filter(n => n.includes("gemma"));
+    if (!names.length) throw new Error("No Gemma model found. Run: ollama pull gemma4, then reload.");
+    $("model").replaceChildren(...names.map(n => new Option(n)));
+  } catch (e) { add("assistant", e.message); }
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (ctrl) return ctrl.abort();
+  const text = $("input").value.trim();
+  if (!text || !$("model").value) return;
+  $("input").value = "";
+  add("user", text);
+  history.push({ role: "user", content: text });
+  const el = add("assistant", "…");
+  let answer = "";
+  ctrl = new AbortController();
+  $("send").textContent = "Stop";
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: $("model").value, messages: history, think: false }),
+      signal: ctrl.signal
+    });
+    if (!res.ok) throw new Error((await res.json()).error);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop();
+      for (const line of lines.filter(Boolean)) {
+        const chunk = JSON.parse(line);
+        if (chunk.error) throw new Error(chunk.error);
+        answer += chunk.message?.content ?? "";
+      }
+      const atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+      render(el, answer || "…");
+      if (atEnd) main.scrollTop = main.scrollHeight;
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") add("assistant", err.message);
+  }
+  if (answer) history.push({ role: "assistant", content: answer });
+  else { el.remove(); history.pop(); }
+  ctrl = null;
+  $("send").textContent = "Send";
+};
+
+$("input").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!ctrl) $("form").requestSubmit();
+  }
+};
+$("clear").onclick = () => { ctrl?.abort(); history = []; $("log").replaceChildren(); };
+loadModels();
+</script>
+</body>
+</html>
