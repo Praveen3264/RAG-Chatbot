@@ -13,6 +13,10 @@ header,form{width:100%;max-width:44rem;margin:0 auto;padding:.8rem 1rem;display:
 select,button,textarea{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px}
 select,button{padding:.3rem .7rem;font-size:.875rem;cursor:pointer}
 select{margin-right:auto;border:0;padding-left:0;background:var(--bg)}
+#upload{display:none}
+#upload-label{padding:.3rem .7rem;border:1px solid var(--line);border-radius:8px;font-size:.875rem;cursor:pointer}
+#documents{width:100%;max-width:44rem;margin:0 auto;padding:0 1rem;color:var(--mute);font-size:.875rem}
+#upload-status{margin:0}
 main{flex:1;overflow-y:auto}
 #log{max-width:44rem;margin:0 auto;padding:1rem}
 .msg{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:1.4rem}
@@ -26,7 +30,16 @@ textarea{flex:1;resize:none;max-height:10rem;padding:.6rem .8rem;field-sizing:co
 </style>
 </head>
 <body>
-<header><select id="model" aria-label="Model"></select><button id="clear" type="button">New chat</button></header>
+<header>
+  <select id="model" aria-label="Model"></select>
+  <label id="upload-label" for="upload">Add files</label>
+  <input id="upload" type="file" accept=".txt,.md,.csv" multiple>
+  <button id="clear" type="button">New chat</button>
+</header>
+<section id="documents" aria-live="polite">
+  <p id="upload-status">Upload TXT, Markdown, or CSV files to chat with their contents.</p>
+  <p id="document-list"></p>
+</section>
 <main><div id="log" aria-live="polite"></div></main>
 <form id="form">
   <textarea id="input" rows="1" placeholder="Message" aria-label="Message" autofocus></textarea>
@@ -66,6 +79,36 @@ async function loadModels() {
     $("model").replaceChildren(...names.map(n => new Option(n)));
   } catch (e) { add("assistant", e.message); }
 }
+
+async function loadDocuments() {
+  const res = await fetch("/api/documents");
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Could not load uploaded files.");
+  $("document-list").textContent = data.documents.length
+    ? "Uploaded: " + data.documents.join(", ")
+    : "";
+}
+
+$("upload").onchange = async () => {
+  const files = [...$("upload").files];
+  for (const file of files) {
+    $("upload-status").textContent = `Uploading ${file.name}…`;
+    try {
+      const res = await fetch("/api/documents", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, text: await file.text() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Upload failed.");
+      $("upload-status").textContent = `Uploaded ${data.name}. You can ask questions about it.`;
+      await loadDocuments();
+    } catch (err) {
+      $("upload-status").textContent = err.message;
+    }
+  }
+  $("upload").value = "";
+};
 
 $("form").onsubmit = async e => {
   e.preventDefault();
@@ -120,6 +163,7 @@ $("input").onkeydown = e => {
 };
 $("clear").onclick = () => { ctrl?.abort(); history = []; $("log").replaceChildren(); };
 loadModels();
+loadDocuments().catch(err => { $("upload-status").textContent = err.message; });
 </script>
 </body>
 </html>
